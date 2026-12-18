@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const friendRequest = require("../models/friend.request.model");
 const User = require("../models/user.model");
 const { asyncHandler } = require("../middlewares/error.middleware");
+const { emitToUser } = require("../socket/socket.instance");
 
 const sendFriendRequest = asyncHandler(async (req, res) => {
     const { email } = req.body;
@@ -57,6 +58,17 @@ const sendFriendRequest = asyncHandler(async (req, res) => {
             existingRequest.recipient = recipient._id;
             existingRequest.status = "pending";
             await existingRequest.save();
+
+            emitToUser(recipient._id, "friend:request:received", {
+                request: existingRequest,
+                requester: {
+                    _id: req.user._id,
+                    name: req.user.name,
+                    email: req.user.email
+                }
+            });
+            emitToUser(req.user._id, "friend:request:sent", { request: existingRequest });
+
             return res.status(200).json({
                 success: true,
                 message: "Friend request sent again",
@@ -69,6 +81,16 @@ const sendFriendRequest = asyncHandler(async (req, res) => {
         requester: req.user._id,
         recipient: recipient._id
     });
+
+    emitToUser(recipient._id, "friend:request:received", {
+        request: friend_Request,
+        requester: {
+            _id: req.user._id,
+            name: req.user.name,
+            email: req.user.email
+        }
+    });
+    emitToUser(req.user._id, "friend:request:sent", { request: friend_Request });
 
     return res.status(201).json({
         success: true,
@@ -128,6 +150,16 @@ const acceptFriendRequest = asyncHandler(async (req, res) => {
     request.status = "accepted";
     await request.save();
 
+    emitToUser(request.requester, "friend:request:accepted", {
+        request,
+        acceptedBy: {
+            _id: req.user._id,
+            name: req.user.name,
+            email: req.user.email
+        }
+    });
+    emitToUser(req.user._id, "friend:request:accepted", { request });
+
     return res.status(200).json({
         success: true,
         message: "You accepted the request",
@@ -153,6 +185,9 @@ const rejectFriendRequest = asyncHandler(async (req, res) => {
 
     request.status = "rejected";
     await request.save();
+
+    emitToUser(request.requester, "friend:request:rejected", { requestId: request._id });
+    emitToUser(req.user._id, "friend:request:rejected", { requestId: request._id });
 
     return res.status(200).json({
         success: true,
@@ -224,6 +259,13 @@ const cancelFriendRequest = asyncHandler(async (req, res) => {
 
     await isRequestPending.deleteOne();
 
+    emitToUser(isRequestPending.recipient, "friend:request:cancelled", {
+        requestId: isRequestPending._id
+    });
+    emitToUser(req.user._id, "friend:request:cancelled", {
+        requestId: isRequestPending._id
+    });
+
     return res.status(200).json({
         success: true,
         message: "Friend request cancelled successfully"
@@ -257,6 +299,9 @@ const deleteFriend = asyncHandler(async (req, res) => {
     }
 
     await friendship.deleteOne();
+
+    emitToUser(friendId, "friend:removed", { friendId: userId.toString() });
+    emitToUser(userId, "friend:removed", { friendId: friendId.toString() });
 
     return res.status(200).json({
         success: true,

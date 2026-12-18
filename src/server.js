@@ -1,4 +1,5 @@
 require("dotenv").config();
+const http = require("http");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -11,6 +12,7 @@ const taskRouter = require("./routes/task.route");
 const friendRequestRoutes = require("./routes/friend.route");
 const sharedTaskRoutes = require("./routes/shared.task.routes"); // Added Shared Task Routes
 const { errorHandler } = require("./middlewares/error.middleware");
+const { initSocket } = require("./socket");
 
 const app = express();
 // app.set("trust proxy", 1);
@@ -52,7 +54,10 @@ const startServer = async () => {
     await connectDB();
     require("./services/task.scheduler.js");
 
-    server = app.listen(port, () => {
+    server = http.createServer(app);
+    initSocket(server);
+
+    server.listen(port, () => {
       console.log(`Server running on port ${port}`);
     });
     return server;

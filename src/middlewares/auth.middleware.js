@@ -13,6 +13,13 @@ const extractToken = (req) => {
     return null;
 };
 
+const verifyJwtAndLoadUser = async (token) => {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    // Make sure the user still exists (deleted accounts can't use old tokens)
+    return User.findById(decoded.id).select("_id name email role").lean();
+};
+
 const verifyToken = async (req, res, next) => {
     try {
         const token = extractToken(req);
@@ -24,10 +31,7 @@ const verifyToken = async (req, res, next) => {
             });
         }
 
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-        // Make sure the user still exists (deleted accounts can't use old tokens)
-        const user = await User.findById(decoded.id).select("_id name email role").lean();
+        const user = await verifyJwtAndLoadUser(token);
         if (!user) {
             return res.status(401).json({
                 success: false,
@@ -49,4 +53,5 @@ const verifyToken = async (req, res, next) => {
     }
 };
 
+verifyToken.verifyJwtAndLoadUser = verifyJwtAndLoadUser;
 module.exports = verifyToken;
