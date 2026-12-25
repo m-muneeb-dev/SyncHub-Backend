@@ -40,7 +40,7 @@ const sendEmail = async (task, type) => {
     });
 
     await transporter.sendMail({
-      from: `"SyncHub" <${process.env.SMTP_USER || 'no-reply@yourdomain.com'}>`,
+      from: `"SyncHub" <${process.env.SMTP_USER}>`,
       to: task.owner_id.email,
       subject,
       text,

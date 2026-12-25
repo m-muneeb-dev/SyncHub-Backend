@@ -1,21 +1,11 @@
 let ioInstance = null;
 
-/**
- * Store the initialized Socket.IO server instance.
- */
 const setIO = (io) => {
     ioInstance = io;
 };
 
-/**
- * Retrieve the initialized Socket.IO server instance (or null if not started).
- */
 const getIO = () => ioInstance;
 
-/**
- * Safely emit an event to a specific user's personal room (`user:<userId>`).
- * No-ops gracefully if Socket.IO is not initialized (e.g., during unit tests).
- */
 const emitToUser = (userId, event, payload) => {
     if (!ioInstance || !userId) return;
     try {
@@ -25,9 +15,6 @@ const emitToUser = (userId, event, payload) => {
     }
 };
 
-/**
- * Safely emit an event to multiple users' personal rooms without duplicates.
- */
 const emitToUsers = (userIds, event, payload) => {
     if (!ioInstance || !Array.isArray(userIds) || userIds.length === 0) return;
     const uniqueIds = new Set(
@@ -36,9 +23,6 @@ const emitToUsers = (userIds, event, payload) => {
     uniqueIds.forEach((id) => emitToUser(id, event, payload));
 };
 
-/**
- * Safely emit an event to all authorized sockets currently viewing a task room (`task:<taskId>`).
- */
 const emitToTask = (taskId, event, payload) => {
     if (!ioInstance || !taskId) return;
     try {
@@ -48,9 +32,6 @@ const emitToTask = (taskId, event, payload) => {
     }
 };
 
-/**
- * Force-remove all sockets of a specific user from a task room (e.g., when unshared).
- */
 const evictUserFromTask = (userId, taskId) => {
     if (!ioInstance || !userId || !taskId) return;
     try {
@@ -60,9 +41,6 @@ const evictUserFromTask = (userId, taskId) => {
     }
 };
 
-/**
- * Force-remove all sockets from a task room (e.g., when a task is deleted).
- */
 const evictAllFromTask = (taskId) => {
     if (!io || !taskId) return;
     try {

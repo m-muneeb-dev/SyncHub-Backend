@@ -71,6 +71,9 @@ const socketAuthMiddleware = async (socket, next) => {
         socket.userId = user._id.toString();
         return next();
     } catch (error) {
+        if (error.code === "TOKEN_INVALIDATED") {
+            return next(new Error(`UNAUTHORIZED: ${error.message}`));
+        }
         if (error.name === "TokenExpiredError") {
             return next(new Error("UNAUTHORIZED: Session expired. Please sign in again."));
         }

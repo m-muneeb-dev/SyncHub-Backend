@@ -15,20 +15,29 @@ const { errorHandler } = require("./middlewares/error.middleware");
 const { initSocket } = require("./socket");
 
 const app = express();
-// app.set("trust proxy", 1);
+app.set("trust proxy", 1);
 app.use(helmet());
+
+const allowedOrigins = (process.env.CLIENT_ORIGINS || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 app.use(
   cors({
-    origin: process.env.CLIENT_ORIGINS,
+    origin: (origin, callback) => {
+      // Allow non-browser clients (no Origin header) and allowlisted browser origins
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"));
+    },
     credentials: true,
   }),
 );
 
-console.log("CLIENT_ORIGINS:", process.env.CLIENT_ORIGINS); // Log the CLIENT_ORIGINS value for debugging
-
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: "50kb" }));
+app.use(express.urlencoded({ extended: true, limit: "50kb" }));
 app.use(cookieParser());
 
 app.use("/api/auth", authRouter);
