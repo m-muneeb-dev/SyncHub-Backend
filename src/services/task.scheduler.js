@@ -2,6 +2,7 @@ const cron = require('node-cron');
 const nodemailer = require('nodemailer');
 const Task = require('../models/task.model');
 const { buildTaskEmail } = require('../utils/email.util');
+const { emitToUser } = require('../socket/socket.instance');
 
 // 1. Email Transporter Setup
 const transporter = nodemailer.createTransport({
@@ -19,6 +20,16 @@ const sendEmail = async (task, type) => {
     await task.populate('owner_id', 'email name');
     if (!task.owner_id?.email) return;
 
+    emitToUser(task.owner_id._id, 'task:reminder', {
+      type,
+      task: {
+        _id: task._id,
+        title: task.title,
+        priority: task.priority,
+        dueDate: task.dueDate
+      }
+    });
+
     const ownerName = task.owner_id.name || 'User';
 
     const { subject, text, html } = buildTaskEmail({
@@ -29,7 +40,7 @@ const sendEmail = async (task, type) => {
     });
 
     await transporter.sendMail({
-      from: `"SyncHub" <${process.env.SMTP_USER || 'no-reply@yourdomain.com'}>`,
+      from: `"SyncHub" <${process.env.SMTP_USER}>`,
       to: task.owner_id.email,
       subject,
       text,

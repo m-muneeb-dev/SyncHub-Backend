@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Task = require('../models/task.model');
 const SharedTask = require('../models/shared.task.model');
 const { asyncHandler } = require("../middlewares/error.middleware");
+const { emitToUser, emitToUsers, emitToTask, evictAllFromTask } = require("../socket/socket.instance");
 
 // 1. Create task
 const createTask = asyncHandler(async (req, res) => {
@@ -21,14 +22,18 @@ const createTask = asyncHandler(async (req, res) => {
         dueDate
     });
 
+    const createdTask = {
+        ...task.toObject(),
+        isOwner: true,
+        isShared: false
+    };
+
+    emitToUser(req.user._id, "task:created", { task: createdTask });
+
     return res.status(201).json({
         success: true,
         message: "Task created successfully",
-        task: {
-            ...task.toObject(),
-            isOwner: true,
-            isShared: false
-        }
+        task: createdTask
     });
 });
 
@@ -196,11 +201,23 @@ const updatetask = asyncHandler(async (req, res) => {
         return res.status(404).json({ success: false, message: "Task not found" });
     }
 
+    const taskObj = task.toObject();
+    const sharedRecords = await SharedTask.find({ task_id: id }).select("collaborator").lean();
+    const collaboratorIds = sharedRecords.map((r) => r.collaborator);
+
+    emitToUser(req.user._id, "task:updated", {
+        task: { ...taskObj, isOwner: true, isShared: false }
+    });
+    emitToUsers(collaboratorIds, "task:updated", {
+        task: { ...taskObj, isOwner: false, isShared: true }
+    });
+    emitToTask(id, "task:updated", { task: taskObj });
+
     return res.status(200).json({
         success: true,
         message: "Task updated successfully",
         task: {
-            ...task.toObject(),
+            ...taskObj,
             isOwner: true,
             isShared: false
         }
@@ -217,7 +234,15 @@ const deleteTask = asyncHandler(async (req, res) => {
     }
 
     // Also clean up any shared task records associated with this task
+    const sharedRecords = await SharedTask.find({ task_id: id }).select("collaborator").lean();
     await SharedTask.deleteMany({ task_id: id });
+
+    emitToUsers(
+        [req.user._id, ...sharedRecords.map((r) => r.collaborator)],
+        "task:deleted",
+        { taskId: id }
+    );
+    evictAllFromTask(id);
 
     return res.status(200).json({
         success: true,

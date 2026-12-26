@@ -1,0 +1,229 @@
+# ==============================================================================
+# SyncHub Backend - Production-Ready CI/CD Pipeline
+# ==============================================================================
+# Branches:
+#   - main    : Production branch (NEVER auto-deploys on push or merge)
+#   - feature : Development branch (PRs to main trigger CI checks only)
+#
+# Deployment Model:
+#   - Auto-Deploy is DISABLED on Render.
+#   - Production deployment ONLY runs via manual `workflow_dispatch` with
+#     `deploy_to_render: true`, gated by the `production` GitHub Environment
+#     and triggered via the `RENDER_DEPLOY_HOOK_URL` secret.
+# ==============================================================================
+
+name: SyncHub Backend CI/CD
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel stale PR runs on new pushes, but never cancel an active manual deploy.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  pull_request:
+    branches:
+      - main
+    # Note: GitHub Actions does not support a `head` branch filter under `on.pull_request`.
+    # The `test` job restricts PR runs specifically to `github.head_ref == 'feature'`.
+
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+    inputs:
+      deploy_to_render:
+        description: "Trigger production deployment to Render via Deploy Hook"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  # ============================================================================
+  # CI STAGE: Runs on PR (feature -> main), push to main, and manual dispatch
+  # ============================================================================
+  test:
+    name: CI - Lint, Audit, Syntax & Test
+    # Ensure pull_request runs ONLY when merging from `feature` into `main`.
+    if: github.event_name != 'pull_request' || github.head_ref == 'feature'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      # Run sequentially (no parallel matrix expansion).
+      max-parallel: 1
+      matrix:
+        node-version: ['20']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Fetch full history so git diff works reliably against the PR base branch.
+          fetch-depth: 0
+
+      # 0. Pull Request file-change summary (report-only, non-blocking)
+      - name: Pull Request file-change summary
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        continue-on-error: true
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        shell: bash
+        run: |
+          if ! git rev-parse --verify "origin/${BASE_REF}" >/dev/null 2>&1; then
+            echo "::warning title=PR Diff Skipped::Base ref origin/${BASE_REF} could not be resolved."
+            exit 0
+          fi
+
+          diff_output="$(git diff --name-status -M "origin/${BASE_REF}...HEAD" || true)"
+
+          added=()
+          deleted=()
+          renamed=()
+          modified=()
+
+          while IFS=$'\t' read -r status path1 path2; do
+            [ -z "$status" ] && continue
+            case "$status" in
+              A) added+=("$path1") ;;
+              D) deleted+=("$path1") ;;
+              R*) renamed+=("${path1} -> ${path2}") ;;
+              M) modified+=("$path1") ;;
+            esac
+          done <<< "$diff_output"
+
+          summary="$(
+            {
+              echo "## Pull Request File Changes (\`origin/${BASE_REF}...HEAD\`)"
+              echo ""
+              echo "| Category | Count |"
+              echo "| :--- | :---: |"
+              echo "| Added (\`A\`) | ${#added[@]} |"
+              echo "| Deleted (\`D\`) | ${#deleted[@]} |"
+              echo "| Renamed (\`R*\`) | ${#renamed[@]} |"
+              echo "| Modified (\`M\`) | ${#modified[@]} |"
+              echo ""
+
+              if [ "${#added[@]}" -gt 0 ]; then
+                echo "### Added Files"
+                for f in "${added[@]}"; do echo "- \`${f}\`"; done
+                echo ""
+              fi
+
+              if [ "${#deleted[@]}" -gt 0 ]; then
+                echo "### Deleted Files"
+                for f in "${deleted[@]}"; do echo "- \`${f}\`"; done
+                echo ""
+              fi
+
+              if [ "${#renamed[@]}" -gt 0 ]; then
+                echo "### Renamed Files"
+                for f in "${renamed[@]}"; do echo "- \`${f}\`"; done
+                echo ""
+              fi
+
+              if [ "${#modified[@]}" -gt 0 ]; then
+                echo "### Modified Files"
+                for f in "${modified[@]}"; do echo "- \`${f}\`"; done
+                echo ""
+              fi
+
+              if [ "${#added[@]}" -eq 0 ] && [ "${#deleted[@]}" -eq 0 ] && [ "${#renamed[@]}" -eq 0 ] && [ "${#modified[@]}" -eq 0 ]; then
+                echo "_No Added, Deleted, Renamed, or Modified files detected._"
+                echo ""
+              fi
+            }
+          )"
+
+          printf '%s\n' "$summary"
+          printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Node.js ${{ matrix.node-version }} with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+
+      - name: Clean install dependencies (npm ci)
+        run: npm ci
+
+      # 1. Linting / code quality check
+      - name: Lint / code quality check
+        shell: bash
+        run: |
+          if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.lint ? 0 : 1)"; then
+            echo "Running npm run lint..."
+            npm run lint
+          else
+            echo "::notice title=Lint Script Missing::No 'lint' script found in package.json. Add ESLint and a 'lint' script to enforce code quality checks."
+          fi
+
+      # 2. Security audit (non-blocking warning so advisories surface clearly)
+      - name: Security audit (npm audit --audit-level=high)
+        continue-on-error: true
+        run: npm audit --audit-level=high
+
+      # 3. Syntax / build check (validates every .js file in src/ via node --check)
+      - name: Syntax and build check
+        shell: bash
+        run: |
+          echo "Checking JavaScript syntax across src/..."
+          find src -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+          echo "Syntax check passed for all files in src/."
+
+          if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+            echo "Running npm run build..."
+            npm run build
+          else
+            echo "No 'build' script defined in package.json (expected for CommonJS Node/Express API)."
+          fi
+
+      # 4. Unit tests (sequential execution)
+      - name: Run unit tests
+        env:
+          NODE_ENV: test
+        shell: bash
+        run: |
+          if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.test ? 0 : 1)"; then
+            # Use --runInBand automatically if Jest is configured in package.json.
+            if node -e "const p = require('./package.json'); const testScript = (p.scripts && p.scripts.test) || ''; process.exit(/\bjest\b/i.test(testScript) ? 0 : 1)"; then
+              echo "Running Jest tests sequentially (--runInBand)..."
+              npm test -- --runInBand
+            else
+              echo "Running npm test..."
+              npm test
+            fi
+          else
+            echo "::notice title=Test Script Missing::No 'test' script found in package.json. Add unit tests and a 'test' script to enable automated testing."
+          fi
+
+  # ============================================================================
+  # CD STAGE: Manual Production Deployment ONLY (NEVER runs on push or PR merge)
+  # ============================================================================
+  deploy:
+    name: CD - Deploy to Render (Production)
+    needs: test
+    # Strict guard: ONLY manual dispatch with deploy_to_render == true can deploy.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_render == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Enables GitHub Environment protection rules (e.g. Required Reviewers).
+    environment: production
+
+    steps:
+      - name: Validate Render Deploy Hook secret and trigger deployment
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        shell: bash
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error title=Missing Secret::RENDER_DEPLOY_HOOK_URL is not configured or is empty. Add it under Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          echo "Triggering manual Render production deployment..."
+          curl -f -sS -X POST "$RENDER_DEPLOY_HOOK_URL"
+          echo ""
+          echo "Render deploy hook invoked successfully."

@@ -1,4 +1,5 @@
 require("dotenv").config();
+const http = require("http");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -11,22 +12,32 @@ const taskRouter = require("./routes/task.route");
 const friendRequestRoutes = require("./routes/friend.route");
 const sharedTaskRoutes = require("./routes/shared.task.routes"); // Added Shared Task Routes
 const { errorHandler } = require("./middlewares/error.middleware");
+const { initSocket } = require("./socket");
 
 const app = express();
-// app.set("trust proxy", 1);
+app.set("trust proxy", 1);
 app.use(helmet());
+
+const allowedOrigins = (process.env.CLIENT_ORIGINS || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 app.use(
   cors({
-    origin: process.env.CLIENT_ORIGINS,
+    origin: (origin, callback) => {
+      // Allow non-browser clients (no Origin header) and allowlisted browser origins
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Not allowed by CORS"));
+    },
     credentials: true,
   }),
 );
 
-console.log("CLIENT_ORIGINS:", process.env.CLIENT_ORIGINS); // Log the CLIENT_ORIGINS value for debugging
-
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: "50kb" }));
+app.use(express.urlencoded({ extended: true, limit: "50kb" }));
 app.use(cookieParser());
 
 app.use("/api/auth", authRouter);
@@ -52,7 +63,10 @@ const startServer = async () => {
     await connectDB();
     require("./services/task.scheduler.js");
 
-    server = app.listen(port, () => {
+    server = http.createServer(app);
+    initSocket(server);
+
+    server.listen(port, () => {
       console.log(`Server running on port ${port}`);
     });
     return server;

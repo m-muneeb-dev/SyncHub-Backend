@@ -33,10 +33,25 @@ const userSchema = new mongoose.Schema({
             enum: ['google', 'local'],
             default: 'local'
         },
-        googleID: {
+        googleId: {
             type: String,
             unique: true,
             sparse: true
+        },
+        passwordChangedAt: {
+            type: Date
+        },
+        tokenVersion: {
+            type: Number,
+            default: 0
+        },
+        resetPasswordToken: {
+            type: String,
+            select: false
+        },
+        resetPasswordExpires: {
+            type: Date,
+            select: false
         }
     }, { timestamps: true })
 

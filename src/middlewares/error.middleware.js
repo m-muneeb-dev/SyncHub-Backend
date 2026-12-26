@@ -11,7 +11,7 @@ const errorHandler = (err, req, res, next) => {
     // Handle Mongoose Bad ObjectId (CastError)
     if (err.name === "CastError") {
         statusCode = 400;
-        message = `Invalid ${err.path}: ${err.value}`;
+        message = `Invalid ${err.path}`;
     }
 
     // Handle Mongoose duplicate key error (code 11000)
@@ -35,6 +35,11 @@ const errorHandler = (err, req, res, next) => {
     if (err.name === "TokenExpiredError") {
         statusCode = 401;
         message = "Session expired. Please sign in again.";
+    }
+
+    // Do not leak raw internal error details on 500 responses in production
+    if (statusCode >= 500 && process.env.NODE_ENV === "production") {
+        message = "Internal server error";
     }
 
     if (process.env.NODE_ENV !== "production" && process.env.NODE_ENV !== "test") {

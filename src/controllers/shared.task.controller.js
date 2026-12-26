@@ -3,6 +3,7 @@ const SharedTask = require("../models/shared.task.model");
 const Task = require("../models/task.model");
 const User = require("../models/user.model");
 const FriendRequest = require("../models/friend.request.model");
+const { emitToUser, emitToUsers, emitToTask, evictUserFromTask } = require("../socket/socket.instance");
 
 // Helper for authentication check
 const isAuthenticated = (req, res) => {
@@ -141,6 +142,9 @@ const shareTask = async (req, res, next) => {
             .populate("collaborator", "name email")
             .populate("shared_by", "name email");
 
+        emitToUser(collaborator, "shared-task:assigned", { items: populatedSharedTasks });
+        emitToUser(req.user._id, "shared-task:assigned", { items: populatedSharedTasks });
+
         // Backward compatibility for single task request (if task_id was passed and not task_ids array)
         if (rawTaskIds.length === 1 && !Array.isArray(task_ids)) {
             return res.status(201).json({
@@ -253,6 +257,13 @@ const updateSharedTaskStatus = async (req, res, next) => {
             });
         }
 
+        emitToUsers(
+            [sharedTask.shared_by?._id, sharedTask.collaborator?._id],
+            "shared-task:status-updated",
+            { sharedTask }
+        );
+        emitToTask(sharedTask.task_id?._id, "shared-task:status-updated", { sharedTask });
+
         return res.status(200).json({
             success: true,
             message: "Shared task status updated successfully.",
@@ -290,6 +301,13 @@ const removeSharedTask = async (req, res, next) => {
                 message: "Shared task not found or you are not authorized to remove it."
             });
         }
+
+        emitToUsers(
+            [sharedTask.collaborator, req.user._id],
+            "shared-task:removed",
+            { sharedTaskId: sharedTask._id, taskId: sharedTask.task_id }
+        );
+        evictUserFromTask(sharedTask.collaborator, sharedTask.task_id);
 
         return res.status(200).json({
             success: true,

@@ -1,204 +1,168 @@
-# SyncHub — Task & Friend APIs Guide
+# SyncHub Backend API
 
-This guide uses the routes you shared:
+Production-oriented REST and real-time API for **SyncHub**, a collaborative task management platform built with Node.js, Express 5, MongoDB (Mongoose), Socket.IO, and Nodemailer.
 
-```js
-app.use('/api/v1/auth', authRouter);
-app.use('/api/tasks', taskRouter);
-app.use('/api/friends', friendRequestRoutes);
+---
+
+## Tech Stack
+
+- **Runtime & Framework:** Node.js, Express 5
+- **Database:** MongoDB with Mongoose 9
+- **Authentication:** JWT (`HttpOnly` cookies + `Authorization: Bearer` support), Google OAuth (`google-auth-library`), `bcrypt` (cost factor `12`)
+- **Real-time:** Socket.IO (JWT-authenticated handshake)
+- **Email & Scheduling:** Nodemailer (SMTP), `node-cron` (daily task reminders at 12:00 AM PKT)
+- **Security:** `helmet`, strict CORS allowlist, `express-rate-limit` v8 (IPv6-safe), `passwordChangedAt` + `tokenVersion` session invalidation, SHA-256 single-use password reset tokens
+
+---
+
+## Project Structure
+
+```text
+src/
+├── config/
+│   └── db.js                   # MongoDB connection
+├── controllers/
+│   ├── auth.controller.js      # Signup, signin, Google OAuth, logout, change/forgot/reset password
+│   ├── task.controller.js      # Personal task CRUD
+│   ├── friend.controller.js    # Friend requests & friendships
+│   └── shared.task.controller.js
+├── middlewares/
+│   ├── auth.middleware.js      # JWT verification + passwordChangedAt/tokenVersion checks
+│   └── error.middleware.js     # Centralized error handler & asyncHandler
+├── models/
+│   ├── user.model.js
+│   ├── task.model.js
+│   ├── friend.request.model.js
+│   └── shared.task.model.js
+├── routes/
+│   ├── auth.route.js
+│   ├── task.route.js
+│   ├── friend.route.js
+│   └── shared.task.routes.js
+├── services/
+│   └── task.scheduler.js       # Cron job for due-tomorrow & overdue reminders
+├── socket/
+│   ├── index.js
+│   ├── socket.auth.js          # Socket.IO handshake JWT auth
+│   ├── socket.handlers.js
+│   └── socket.instance.js
+├── utils/
+│   └── email.util.js           # HTML/text email templates & Nodemailer helpers
+└── server.js                   # App bootstrap, Helmet, CORS, routes, HTTP + Socket.IO server
 ```
 
-Your current friend router:
+---
 
-```js
-router.post("/request", verifyToken, sendFriendRequest);
-router.get("/received", verifyToken, getFriendRequest);
-router.patch("/:requestId/accept", verifyToken, acceptFriendRequest);
-router.patch("/:requestId/reject", verifyToken, rejectFriendRequest);
-router.get("/", verifyToken, getFriends);
-router.delete("/requests/:requestId", verifyToken, cancelFriendRequest);
-router.delete("/:friendId", verifyToken, deleteFriend);
+## Getting Started
+
+### Prerequisites
+
+- Node.js 18+
+- MongoDB Atlas cluster or local MongoDB instance
+- SMTP credentials (e.g., Gmail App Password) for emails
+- Google Cloud OAuth Client ID (for Google Sign-In)
+
+### Installation
+
+```bash
+git clone <your-backend-repo-url>
+cd SyncHub-Backend
+npm install
+cp .env.example .env
 ```
 
-Therefore friend URLs start with `/api/friends`, not `/api/v1/friends`.
+Fill in `.env` using the template in [`.env.example`](.env.example):
 
-## Key terms
+| Variable | Description |
+|---|---|
+| `PORT` | Server port (default: `5000`) |
+| `NODE_ENV` | `development` or `production` |
+| `MONGODB_URI` | MongoDB connection string |
+| `CLIENT_ORIGINS` | Comma-separated allowed browser origins (no trailing slashes) |
+| `FRONTEND_URL` | Base URL used in password reset email links (no trailing slash) |
+| `JWT_SECRET` | Long random secret (`node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"`) |
+| `JWT_EXPIRES_IN` | JWT expiry duration (e.g., `7d`) |
+| `GOOGLE_CLIENT_ID` | Google OAuth Client ID (must match frontend) |
+| `SMTP_HOST` / `SMTP_PORT` | SMTP server host and port (e.g., `smtp.gmail.com` / `587`) |
+| `SMTP_USER` / `SMTP_PASS` | SMTP username and App Password |
 
-- **Requester**: the user who sends a friend request.
-- **Recipient**: the user who receives it.
-- **User ID**: a user's MongoDB `_id`.
-- **FriendRequest ID (`requestId`)**: the `_id` of the request document; it is not a User ID.
-- **Task ID (`taskId` / `id`)**: the `_id` of a Task document.
-- **Bearer token**: use the token of the user who is performing the action. `verifyToken` should set that user as `req.user`.
+### Running Locally
 
-Example: if User A sends a request to User B, `requester = User A's ID`, `recipient = User B's ID`, and the request document has its own separate `_id`.
+```bash
+# Development (with nodemon)
+npm run dev
 
-## Friend APIs
-
-In Postman, select **Authorization → Bearer Token** and paste the relevant user's token. The token field usually needs only the raw token, not the word `Bearer`.
-
-### 1. Send friend request
-
-- **Method:** `POST`
-- **URL:** `http://localhost:5000/api/friends/request`
-- **Bearer token:** User A (requester/sender).
-- **Body → raw → JSON:**
-
-```json
-{ "email": "userb@example.com" }
+# Production
+npm start
 ```
 
-No ID is needed in the URL/body. The backend finds User B by email. It should set `requester` from `req.user._id` and `recipient` from the found user.
+Health check: `GET /` returns `200 OK` with `{ "success": true, "message": "SyncHub Backend API is running" }`.
 
-### 2. Get received requests
+---
 
-- **Method:** `GET`
-- **URL:** `http://localhost:5000/api/friends/received`
-- **Bearer token:** User B (recipient).
-- **Body:** none.
-- **IDs:** none.
-- Expected query for pending received requests: `FriendRequest.find({ recipient: req.user._id, status: "pending" })`.
+## API Reference
 
-Your current router does not include a sent-requests endpoint.
+All private routes accept authentication via either the `HttpOnly` `token` cookie (used by the web app) or `Authorization: Bearer <token>` (Postman/mobile clients).
 
-### 3. Accept friend request
+### Auth (`/api/auth`)
 
-- **Method:** `PATCH`
-- **URL:** `http://localhost:5000/api/friends/FRIEND_REQUEST_ID/accept`
-- **Bearer token:** User B (recipient).
-- **Body:** none.
-- **ID:** FriendRequest document `_id`.
-- The controller should check the request ID, `recipient: req.user._id`, and `status: "pending"`, then set status to `accepted`.
+| Method | Endpoint | Auth | Rate Limit | Description |
+|---|---|---|---|---|
+| `POST` | `/signup` | Public | 5 / 15m (IP) | Register a new local account |
+| `POST` | `/login` / `/signin` | Public | 10 / 15m (IP) | Authenticate with email & password |
+| `POST` | `/google` | Public | 10 / 15m (IP) | Sign in / link account via Google ID token |
+| `POST` | `/logout` / `/signout` | Public | — | Clear auth cookie |
+| `POST` | `/forgot-password` | Public | 5 / 15m (IP) | Send single-use 15-min reset link (anti-enumeration) |
+| `POST` | `/reset-password/:token` | Public | 10 / 15m (IP) | Verify SHA-256 token, update password, invalidate old JWTs |
+| `PATCH` | `/change-password` | Required | 5 / 15m (User) | Update password (`403` on wrong current password, re-issues fresh cookie) |
+| `GET` | `/:id` | Required | — | Get user profile (`email` returned only for self) |
 
-### 4. Reject friend request
+### Tasks (`/api/tasks`)
 
-- **Method:** `PATCH`
-- **URL:** `http://localhost:5000/api/friends/FRIEND_REQUEST_ID/reject`
-- **Bearer token:** User B (recipient).
-- **Body:** none.
-- **ID:** FriendRequest document `_id`.
-- The controller should check the request ID, recipient, and pending status, then set status to `rejected`.
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `POST` | `/create` | Required | Create a task owned by `req.user._id` |
+| `GET` | `/` | Required | List authenticated user's tasks |
+| `GET` | `/:id` | Required | Get a single task |
+| `PATCH` | `/:id` | Required | Update a task |
+| `DELETE` | `/:id` | Required | Delete a task |
 
-### 5. Get friends
+### Friends (`/api/friends`)
 
-- **Method:** `GET`
-- **URL:** `http://localhost:5000/api/friends`
-- **Bearer token:** whichever logged-in user wants to see their own friends.
-- **Body / URL ID:** none.
-- It should return accepted relationships where the logged-in user is either requester or recipient, and return the *other* user.
-- If you get `ReferenceError: FriendRequest is not defined`, import the model at the top of the controller using its actual path, for example: `const FriendRequest = require("../models/friend.Request.model");`.
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `POST` | `/request` | Required | Send a friend request by recipient email |
+| `GET` | `/received` | Required | List pending received requests |
+| `GET` | `/sent` | Required | List pending sent requests |
+| `PATCH` | `/:requestId/accept` | Required | Accept a pending friend request |
+| `PATCH` | `/:requestId/reject` | Required | Reject a pending friend request |
+| `GET` | `/` | Required | List accepted friends |
+| `DELETE` | `/requests/:requestId` | Required | Cancel a pending sent request |
+| `DELETE` | `/:friendId` | Required | Remove an accepted friend (by User `_id`) |
 
-### 6. Cancel a sent pending request
+### Shared Tasks (`/api/shared-tasks`)
 
-- **Method:** `DELETE`
-- **URL:** `http://localhost:5000/api/friends/requests/FRIEND_REQUEST_ID`
-- **Bearer token:** User A (requester/sender).
-- **Body:** none.
-- **ID:** FriendRequest document `_id`.
-- The controller should only cancel a pending request whose `requester` matches `req.user._id`.
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `POST` | `/` | Required | Share a task with a friend |
+| `GET` | `/` | Required | List shared tasks |
+| `PATCH` | `/:id/status` | Required | Update shared task status |
+| `DELETE` | `/:id` | Required | Remove a shared task |
 
-### 7. Remove a friend
+---
 
-- **Method:** `DELETE`
-- **URL:** `http://localhost:5000/api/friends/FRIEND_USER_ID`
-- **Bearer token:** either user in the accepted friendship who wants to remove the other.
-- **Body:** none.
-- **ID:** the other person's **User ID**, not the FriendRequest ID.
-- The controller should find an accepted relationship in either direction between `req.user._id` and `friendId`.
+## Security Design
 
-## Task APIs
+- **Password Policy:** 8–72 UTF-8 bytes (`Buffer.byteLength`) to prevent bcrypt silent truncation and DoS, plus uppercase, lowercase, and numeric complexity checks. Hashed with `bcrypt` cost factor `12`.
+- **Session Invalidation:** Every password change or reset updates `passwordChangedAt` and increments `tokenVersion`. Both HTTP middleware and Socket.IO handshake auth reject older JWTs with `401`.
+- **Interceptor-Safe Status Codes:** Wrong `currentPassword` on `PATCH /api/auth/change-password` returns `403 Forbidden` (not `401`) so frontend auto-logout interceptors do not trigger.
+- **Anti-Enumeration:** `forgot-password` always returns a generic `200 OK`, and `signIn` performs a dummy `bcrypt.compare` on missing/non-local users to equalize timing.
+- **Reset Token Hygiene:** Raw 32-byte random tokens are emailed once; only their SHA-256 digest is stored with `select: false` and a 15-minute expiry. Failed email sends roll back the stored token.
+- **Cookie & Proxy Safety:** `HttpOnly`, `secure` (prod), matching `sameSite` on set/clear, and `trust proxy` enabled for accurate client IPs behind reverse proxies.
+- **Request Hardening:** `helmet()`, strict parsed CORS allowlist, `50kb` JSON/urlencoded body limit, and sanitized `500` error responses in production.
 
-Your app mounts the task router at `/api/tasks`. You previously showed this route:
+---
 
-```js
-router.post('/create', verifyToken, createTask);
-```
+## License
 
-Only this task route was explicitly shown; the remaining paths below apply if your `taskRouter` defines them.
-
-### 1. Create task
-
-- **Method:** `POST`
-- **URL:** `http://localhost:5000/api/tasks/create`
-- **Bearer token:** the user creating/owning the task.
-- **Body example:**
-
-```json
-{
-  "title": "Prepare SyncHub project",
-  "priority": "high",
-  "dueDate": "2026-11-05"
-}
-```
-
-Include `description` if your current schema/controller requires it. Do not send `owner_id` from the client; the controller should use `owner_id: req.user._id`.
-
-### 2. Get all your tasks (if router defines `GET /`)
-
-- **Method:** `GET`
-- **URL:** `http://localhost:5000/api/tasks`
-- **Bearer token:** user viewing their own tasks.
-- **Body / ID:** none.
-- The query should filter by `owner_id: req.user._id` if users should see only their own tasks.
-
-### 3. Get one task (if router defines `GET /:id`)
-
-- **Method:** `GET`
-- **URL:** `http://localhost:5000/api/tasks/TASK_ID`
-- **Bearer token:** task owner, unless shared-task permissions are implemented.
-- **ID:** Task document `_id`.
-- Secure query: `Task.findOne({ _id: id, owner_id: req.user._id })`. Do not pass an object to `Task.findById()`; `findById()` expects just the ID.
-
-### 4. Update task (if router defines `PUT /:id`)
-
-- **Method:** `PUT`
-- **URL:** `http://localhost:5000/api/tasks/TASK_ID`
-- **Bearer token:** task owner, unless shared-task permissions are implemented.
-- **ID:** Task document `_id`.
-- Only update a task if both its `_id` and `owner_id: req.user._id` match.
-
-### 5. Delete task (if router defines `DELETE /:id`)
-
-- **Method:** `DELETE`
-- **URL:** `http://localhost:5000/api/tasks/TASK_ID`
-- **Bearer token:** task owner, unless shared-task permissions are implemented.
-- **ID:** Task document `_id`.
-- Only delete a task if both its `_id` and `owner_id: req.user._id` match.
-
-## Example flow: User A sends a request to User B
-
-1. Sign up User A and User B.
-2. Sign in as User A; copy User A's token.
-3. Optionally create a task as User A at `POST /api/tasks/create` using User A's token.
-4. Send a friend request to User B's email at `POST /api/friends/request`, using User A's token.
-5. Sign in as User B; copy User B's token.
-6. Call `GET /api/friends/received` with User B's token.
-7. Copy the FriendRequest document's `_id` from the response.
-8. Accept or reject using User B's token and that FriendRequest ID.
-9. After accepting, call `GET /api/friends` using either user's token.
-
-## Quick reference
-
-| API action | ID needed | Whose Bearer token? |
-|---|---|---|
-| Send request | Recipient email in JSON body | Requester/sender |
-| Get received requests | None | Recipient |
-| Accept request | FriendRequest `_id` | Recipient |
-| Reject request | FriendRequest `_id` | Recipient |
-| Get friends | None | User viewing their list |
-| Cancel pending request | FriendRequest `_id` | Requester/sender |
-| Remove friend | Other user's User `_id` | Either friend |
-| Create task | None; owner comes from JWT | Task creator/owner |
-| List own tasks | None | User viewing tasks |
-| Get/update/delete one task | Task `_id` | Task owner, unless sharing is implemented |
-
-## Important security notes
-
-- Use `verifyToken` on private endpoints.
-- For the acting user, use `req.user._id`; do not trust a client-supplied `owner_id`, `requester`, or acting user's ID.
-- `requestId`, `friendId`, and `taskId` refer to different documents/IDs.
-- Accepting a friend request does not automatically share tasks. Task sharing needs separate permissions and endpoints.
-"""
-path = Path("/mnt/data/synqhub_task_friend_api_guide.md")
-path.write_text(content, encoding="utf-8")
-print(f"Created file: {path}")
+ISC
