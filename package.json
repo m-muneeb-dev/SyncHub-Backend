@@ -5,7 +5,10 @@
   "main": "index.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon --watch src src/server.js"
+    "dev": "nodemon --watch src src/server.js",
+    "lint": "node -e \"const fs=require('fs'),p=require('path'),{execFileSync}=require('child_process');const walk=d=>fs.existsSync(d)?fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(p.join(d,e.name)):e.name.endsWith('.js')?[p.join(d,e.name)]:[]):[];const files=[...walk('src'),...walk('tests')];let failed=false;for(const f of files){execFileSync(process.execPath,['--check',f],{stdio:'inherit'});const c=fs.readFileSync(f,'utf8');if(/(^|\\s)debugger\\s*;?/.test(c)){console.error('Found debugger statement in '+f);failed=true;}}if(failed)process.exit(1);console.log('Lint passed for '+files.length+' JS files');\"",
+    "build": "node -e \"const fs=require('fs'),p=require('path'),{execFileSync}=require('child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(p.join(d,e.name)):e.name.endsWith('.js')?[p.join(d,e.name)]:[]);const files=walk('src');for(const f of files){execFileSync(process.execPath,['--check',f],{stdio:'inherit'});}console.log('Build check passed for '+files.length+' source files');\"",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",
@@ -24,6 +27,7 @@
     "mongoose": "^9.12.2",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.6.0",
-    "nodemon": "^3.1.14"
+    "nodemon": "^3.1.14",
+    "socket.io": "^4.8.4"
   }
 }
