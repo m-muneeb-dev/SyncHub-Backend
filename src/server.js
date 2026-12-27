@@ -16,33 +16,7 @@ const { initSocket } = require("./socket");
 
 const app = express();
 app.set("trust proxy", 1);
-<<<<<<< HEAD
-app.use(helmet());
-=======
->>>>>>> 7e58b13 (fix: error corss origin fix)
-
-const allowedOrigins = (process.env.CLIENT_ORIGINS || "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
 app.use(
-<<<<<<< HEAD
-  cors({
-    origin: (origin, callback) => {
-      // Allow non-browser clients (no Origin header) and allowlisted browser origins
-      if (!origin || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error("Not allowed by CORS"));
-    },
-    credentials: true,
-  }),
-);
-
-app.use(express.json({ limit: "50kb" }));
-app.use(express.urlencoded({ extended: true, limit: "50kb" }));
-=======
   helmet({
     crossOriginOpenerPolicy: { policy: "same-origin-allow-popups" },
   }),
@@ -71,9 +45,8 @@ app.options("*", cors(corsOptions));
 
 console.log("Allowed CORS Origins:", allowedOrigins);
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
->>>>>>> 7e58b13 (fix: error corss origin fix)
+app.use(express.json({ limit: "50kb" }));
+app.use(express.urlencoded({ extended: true, limit: "50kb" }));
 app.use(cookieParser());
 
 app.use("/api/auth", authRouter);
