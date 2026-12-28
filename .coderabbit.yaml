@@ -1,20 +1,37 @@
-# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-language: "en-US"
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v3.json
+version: 3
+language: en-US
+inheritance: false
 
 reviews:
-  # Focus CodeRabbit reviews on application code and business logic.
-  # Skip CI/CD workflow definitions, unit tests, and lockfiles to avoid
-  # duplicating or conflicting with GitHub Actions checks.
-  path_filters:
-    - "!**/.github/workflows/**"
-    - "!**/tests/**"
-    - "!**/__tests__/**"
-    - "!**/*.test.js"
-    - "!**/*.spec.js"
-    - "!**/package-lock.json"
+  behavior:
+    profile: chill # "quiet" | "chill" | "assertive"
+    # Focus CodeRabbit reviews on application code and business logic.
+    # Skip CI/CD workflow definitions, unit tests, lockfiles, and docs.
+    path_filters:
+      - "!**/.github/workflows/**"
+      - "!**/tests/**"
+      - "!**/__tests__/**"
+      - "!**/*.test.js"
+      - "!**/*.spec.js"
+      - "!**/package-lock.json"
+      - "!**/*.md"
 
   auto_review:
     enabled: true
     drafts: false
+    incremental_review: true
     base_branches:
-      - main
+      - "^main$"
+    labels:
+      - "!wip"
+
+  output:
+    summary:
+      placement: description
+
+fun:
+  tone_instructions: >-
+    Concise, technical reviews for a CommonJS Express 5 + Mongoose 9 + Socket.io
+    API. Flag security, async errors, DB performance, and conflict risks
+    (duplicate routes, overwrites). No ESM conversion or lint nitpicks.
