@@ -1,15 +1,17 @@
 # ==============================================================================
 # SyncHub Backend - Production-Ready CI/CD Pipeline
 # ==============================================================================
-# Branches:
-#   - main    : Production branch (NEVER auto-deploys on push or merge)
-#   - feature : Development branch (PRs to main trigger CI checks only)
+# Branches & Triggers:
+#   - feature -> main (PR) : Runs CI jobs (summary, lint/syntax, audit, tests)
+#   - main (push)          : Runs CI jobs (lint/syntax, audit, tests)
+#   - v* tags (push)       : Runs CD job ONLY (skips CI) -> Render deploy
+#   - workflow_dispatch    : Runs CD job ONLY (skips CI) -> manual Render deploy
 #
 # Deployment Model:
 #   - Auto-Deploy is DISABLED on Render.
-#   - Production deployment ONLY runs via manual `workflow_dispatch` with
-#     `deploy_to_render: true`, gated by the `production` GitHub Environment
-#     and triggered via the `RENDER_DEPLOY_HOOK_URL` secret.
+#   - Production deployment ONLY runs on `v*` tag push (e.g., v1.0.0) or manual
+#     `workflow_dispatch` with `deploy_to_render: true`, gated by the
+#     `production` GitHub Environment and `RENDER_DEPLOY_HOOK_URL` secret.
 # ==============================================================================
 
 name: SyncHub Backend CI/CD
@@ -19,19 +21,19 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Cancel stale PR runs on new pushes, but never cancel an active manual deploy.
+  # Cancel stale PR runs on new pushes, but never cancel an active deploy.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   pull_request:
     branches:
       - main
-    # Note: GitHub Actions does not support a `head` branch filter under `on.pull_request`.
-    # The `test` job restricts PR runs specifically to `github.head_ref == 'feature'`.
 
   push:
     branches:
       - main
+    tags:
+      - "v*"
 
   workflow_dispatch:
     inputs:
@@ -43,31 +45,22 @@ on:
 
 jobs:
   # ============================================================================
-  # CI STAGE: Runs on PR (feature -> main), push to main, and manual dispatch
+  # CI STAGE 0: PR File-Change Summary (report-only, PR feature -> main)
   # ============================================================================
-  test:
-    name: CI - Lint, Audit, Syntax & Test
-    # Ensure pull_request runs ONLY when merging from `feature` into `main`.
-    if: github.event_name != 'pull_request' || github.head_ref == 'feature'
+  pr-summary:
+    name: CI - PR File Summary
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature' && github.base_ref == 'main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      # Run sequentially (no parallel matrix expansion).
-      max-parallel: 1
-      matrix:
-        node-version: ['20']
+    timeout-minutes: 5
+    continue-on-error: true
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          # Fetch full history so git diff works reliably against the PR base branch.
           fetch-depth: 0
 
-      # 0. Pull Request file-change summary (report-only, non-blocking)
-      - name: Pull Request file-change summary
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
-        continue-on-error: true
+      - name: Generate PR file-change summary
         env:
           BASE_REF: ${{ github.base_ref }}
         shell: bash
@@ -140,32 +133,38 @@ jobs:
           printf '%s\n' "$summary"
           printf '%s\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Set up Node.js ${{ matrix.node-version }} with npm cache
+  # ============================================================================
+  # CI STAGE 1: Lint & Syntax Check (skipped on tag push & manual dispatch)
+  # ============================================================================
+  lint-and-syntax:
+    name: CI - Lint & Syntax Check
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'feature')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20 with npm cache
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
-          cache: 'npm'
+          node-version: "20"
+          cache: "npm"
 
       - name: Clean install dependencies (npm ci)
         run: npm ci
 
-      # 1. Linting / code quality check
-      - name: Lint / code quality check
+      - name: Run linter
         shell: bash
         run: |
           if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.lint ? 0 : 1)"; then
             echo "Running npm run lint..."
             npm run lint
           else
-            echo "::notice title=Lint Script Missing::No 'lint' script found in package.json. Add ESLint and a 'lint' script to enforce code quality checks."
+            echo "::notice title=Lint Script Missing::No 'lint' script found in package.json."
           fi
 
-      # 2. Security audit (non-blocking warning so advisories surface clearly)
-      - name: Security audit (npm audit --audit-level=high)
-        continue-on-error: true
-        run: npm audit --audit-level=high
-
-      # 3. Syntax / build check (validates every .js file in src/ via node --check)
       - name: Syntax and build check
         shell: bash
         run: |
@@ -177,17 +176,63 @@ jobs:
             echo "Running npm run build..."
             npm run build
           else
-            echo "No 'build' script defined in package.json (expected for CommonJS Node/Express API)."
+            echo "No 'build' script defined in package.json."
           fi
 
-      # 4. Unit tests (sequential execution)
+  # ============================================================================
+  # CI STAGE 2: Security Audit (non-blocking, skipped on tag push & dispatch)
+  # ============================================================================
+  security-audit:
+    name: CI - Security Audit
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'feature')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Clean install dependencies (npm ci)
+        run: npm ci
+
+      - name: Run npm audit (high+)
+        run: npm audit --audit-level=high
+
+  # ============================================================================
+  # CI STAGE 3: Unit Tests (skipped on tag push & manual dispatch)
+  # ============================================================================
+  unit-tests:
+    name: CI - Unit Tests
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.head_ref == 'feature')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Clean install dependencies (npm ci)
+        run: npm ci
+
       - name: Run unit tests
         env:
           NODE_ENV: test
         shell: bash
         run: |
           if node -e "const p = require('./package.json'); process.exit(p.scripts && p.scripts.test ? 0 : 1)"; then
-            # Use --runInBand automatically if Jest is configured in package.json.
             if node -e "const p = require('./package.json'); const testScript = (p.scripts && p.scripts.test) || ''; process.exit(/\bjest\b/i.test(testScript) ? 0 : 1)"; then
               echo "Running Jest tests sequentially (--runInBand)..."
               npm test -- --runInBand
@@ -196,23 +241,30 @@ jobs:
               npm test
             fi
           else
-            echo "::notice title=Test Script Missing::No 'test' script found in package.json. Add unit tests and a 'test' script to enable automated testing."
+            echo "::notice title=Test Script Missing::No 'test' script found in package.json."
           fi
 
   # ============================================================================
-  # CD STAGE: Manual Production Deployment ONLY (NEVER runs on push or PR merge)
+  # CD STAGE: Tag-based (v*) & Manual Production Deployment (NO CI re-run)
   # ============================================================================
   deploy:
     name: CD - Deploy to Render (Production)
-    needs: test
-    # Strict guard: ONLY manual dispatch with deploy_to_render == true can deploy.
-    if: github.event_name == 'workflow_dispatch' && inputs.deploy_to_render == true
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.deploy_to_render == true)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Enables GitHub Environment protection rules (e.g. Required Reviewers).
     environment: production
 
     steps:
+      - name: Log release details
+        shell: bash
+        run: |
+          {
+            echo "## Production Deployment"
+            echo "- **Trigger:** \`${{ github.event_name }}\`"
+            echo "- **Ref / Tag:** \`${{ github.ref_name }}\`"
+            echo "- **Commit:** \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Validate Render Deploy Hook secret and trigger deployment
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
@@ -223,7 +275,7 @@ jobs:
             exit 1
           fi
 
-          echo "Triggering manual Render production deployment..."
+          echo "Triggering Render production deployment for ${{ github.ref_name }}..."
           curl -f -sS -X POST "$RENDER_DEPLOY_HOOK_URL"
           echo ""
           echo "Render deploy hook invoked successfully."
